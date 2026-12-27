@@ -7,10 +7,11 @@ or how to use it):
 documents. Everything runs locally: embeddings, vector search and the language model \
 (via Ollama); no data leaves the machine.
 - Documents: the sidebar tab "Documents" uploads TXT, Markdown and PDF files (button or \
-drag & drop). Each file is split into chunks, embedded with the embedding model \
-(nomic-embed-text) and stored in PostgreSQL with pgvector. The eye icon opens a preview \
-of the stored chunks. The checkboxes limit answers to the selected documents; with none \
-selected, all documents are searched. The cross deletes a document.
+drag & drop). Each file is split into chunks and stored in PostgreSQL; an embedding \
+model then indexes the chunks in the background (pgvector), with progress shown in the \
+list. The eye icon opens a preview of the stored chunks. The checkboxes limit answers to \
+the selected documents; with none selected, all documents are searched. The cross \
+deletes a document.
 - Chunking: "Chunking" under the upload button sets chunk size (characters per chunk) \
 and overlap (characters shared by neighbouring chunks). It applies to files uploaded \
 afterwards. Smaller chunks give more precise matches, larger ones keep more context.

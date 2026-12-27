@@ -65,7 +65,11 @@ export function useChat(onSaved: () => void): UseChat {
             setConversationId(event.id);
             break;
           case "sources":
-            patch(assistantId, (m) => ({ ...m, sources: event.sources }));
+            patch(assistantId, (m) => ({
+              ...m,
+              sources: event.sources,
+              droppedMessages: event.dropped_messages,
+            }));
             break;
           case "ping":
             break;
@@ -73,7 +77,11 @@ export function useChat(onSaved: () => void): UseChat {
             patch(assistantId, (m) => ({ ...m, content: m.content + event.content }));
             break;
           case "done":
-            patch(assistantId, (m) => ({ ...m, status: "done" }));
+            patch(assistantId, (m) => ({
+              ...m,
+              status: "done",
+              invalidCitations: event.invalid_citations,
+            }));
             break;
           case "error":
             patch(assistantId, (m) => ({ ...m, status: "error", error: event.message }));
@@ -116,6 +124,7 @@ export function useChat(onSaved: () => void): UseChat {
         content: m.content,
         sources: m.sources,
         status: "done",
+        invalidCitations: m.invalid_citations,
       })),
     );
     setConversationId(detail.id);

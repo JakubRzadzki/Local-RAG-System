@@ -24,7 +24,7 @@ async def upload_document(
     chunk_size: Annotated[int | None, Form(ge=100, le=4000)] = None,
     chunk_overlap: Annotated[int | None, Form(ge=0, le=1000)] = None,
 ) -> DocumentOut:
-    """Upload a file, split it into chunks and index their embeddings."""
+    """Upload a file and store its chunks; poll the list for indexing progress."""
     document = await service.ingest(
         filename=file.filename or "untitled",
         content_type=file.content_type or "application/octet-stream",

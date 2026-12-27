@@ -1,12 +1,13 @@
 """Document DTOs."""
 
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DocumentOut(BaseModel):
-    """A document that has been ingested into the vector store."""
+    """A document that has been stored; it is searchable as far as it is embedded."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -18,6 +19,9 @@ class DocumentOut(BaseModel):
     chunk_size: int
     chunk_overlap: int
     created_at: datetime
+    status: Literal["processing", "ready", "failed"]
+    embedded_count: int = Field(description="Chunks that can already be searched.")
+    error: str | None = Field(description="Why indexing failed or is waiting.")
 
 
 class ChunkPreviewOut(BaseModel):

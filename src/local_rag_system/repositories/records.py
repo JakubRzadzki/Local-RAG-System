@@ -14,6 +14,9 @@ class DocumentRecord:
     chunk_size: int
     chunk_overlap: int
     created_at: datetime
+    status: str = "ready"  # processing | ready | failed
+    embedded_count: int = 0
+    error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,7 +24,15 @@ class NewChunk:
     chunk_index: int
     content: str
     page: int | None
-    embedding: list[float]
+    embedding: list[float] | None = None  # None: computed later in the background
+
+
+@dataclass(frozen=True, slots=True)
+class PendingChunk:
+    """A stored chunk that has no vector yet."""
+
+    id: int
+    content: str
 
 
 @dataclass(frozen=True, slots=True)

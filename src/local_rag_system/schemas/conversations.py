@@ -3,9 +3,10 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from local_rag_system.schemas.chat import SourceOut
+from local_rag_system.services.citations import invalid_citations
 
 
 class ConversationOut(BaseModel):
@@ -24,6 +25,14 @@ class StoredMessageOut(BaseModel):
     content: str
     sources: list[SourceOut]
     created_at: datetime
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def invalid_citations(self) -> list[int]:
+        """Numbers cited in the answer that have no source."""
+        if self.role == "user":
+            return []
+        return invalid_citations(self.content, len(self.sources))
 
 
 class ConversationDetailOut(ConversationOut):

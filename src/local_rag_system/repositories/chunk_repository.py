@@ -5,7 +5,12 @@ from collections.abc import Sequence
 import numpy as np
 from psycopg_pool import AsyncConnectionPool
 
-from local_rag_system.repositories.records import ChunkPreview, NewChunk, RetrievedChunk
+from local_rag_system.repositories.records import (
+    ChunkPreview,
+    NewChunk,
+    PendingChunk,
+    RetrievedChunk,
+)
 
 INSERT_CHUNK = """
     INSERT INTO chunks (document_id, chunk_index, content, page, embedding)
@@ -14,7 +19,16 @@ INSERT_CHUNK = """
 
 def chunk_rows(document_id: int, chunks: Sequence[NewChunk]) -> list[tuple[object, ...]]:
     """Parameter tuples for :data:`INSERT_CHUNK`."""
-    return [(document_id, c.chunk_index, c.content, c.page, np.array(c.embedding)) for c in chunks]
+    return [
+        (
+            document_id,
+            c.chunk_index,
+            c.content,
+            c.page,
+            None if c.embedding is None else np.array(c.embedding),
+        )
+        for c in chunks
+    ]
 
 
 class ChunkRepository:
@@ -26,6 +40,31 @@ class ChunkRepository:
     async def add_many(self, document_id: int, chunks: Sequence[NewChunk]) -> None:
         async with self._pool.connection() as conn, conn.cursor() as cur:
             await cur.executemany(INSERT_CHUNK, chunk_rows(document_id, chunks))
+
+    async def list_pending(self, document_id: int, limit: int) -> list[PendingChunk]:
+        """Return up to ``limit`` chunks of a document that still need a vector."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT id, content FROM chunks WHERE document_id = %s AND embedding IS NULL "
+                "ORDER BY chunk_index LIMIT %s",
+                (document_id, limit),
+            )
+            return [PendingChunk(id=r[0], content=r[1]) for r in await cur.fetchall()]
+
+    async def store_embeddings(
+        self, document_id: int, vectors: Sequence[tuple[int, list[float]]]
+    ) -> None:
+        """Save ``(chunk id, vector)`` pairs and advance the document's progress."""
+        async with self._pool.connection() as conn, conn.cursor() as cur:
+            await cur.executemany(
+                "UPDATE chunks SET embedding = %s WHERE id = %s",
+                [(np.array(vector), chunk_id) for chunk_id, vector in vectors],
+            )
+            await cur.execute(
+                "UPDATE documents SET embedded_count = embedded_count + %s, error = NULL "
+                "WHERE id = %s",
+                (len(vectors), document_id),
+            )
 
     async def search(
         self,
@@ -39,6 +78,7 @@ class ChunkRepository:
         matching chunks are selected *first* (``MATERIALIZED``) and then ranked exactly:
         an HNSW scan applies ``WHERE`` only after it has produced its ~``ef_search``
         candidates, so a filter on a small document could otherwise return nothing.
+        Chunks that have not been embedded yet are skipped.
         """
         query_vec = np.array(embedding)
         if document_ids:
@@ -68,6 +108,7 @@ class ChunkRepository:
                1 - (c.embedding <=> %s) AS score
         FROM chunks c
         JOIN documents d ON d.id = c.document_id
+        WHERE c.embedding IS NOT NULL
         ORDER BY c.embedding <=> %s
         LIMIT %s"""
 
@@ -75,7 +116,7 @@ class ChunkRepository:
         WITH candidates AS MATERIALIZED (
             SELECT id, document_id, chunk_index, page, content, embedding
             FROM chunks
-            WHERE document_id = ANY(%s::int[])
+            WHERE document_id = ANY(%s::int[]) AND embedding IS NOT NULL
         )
         SELECT c.id, c.document_id, d.filename, c.chunk_index, c.page, c.content,
                1 - (c.embedding <=> %s) AS score

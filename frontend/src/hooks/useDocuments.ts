@@ -13,6 +13,8 @@ interface UseDocuments {
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : "Unexpected error");
 
+const POLL_MS = 1500;
+
 export function useDocuments(): UseDocuments {
   const [documents, setDocuments] = useState<RagDocument[]>([]);
   const [uploading, setUploading] = useState<string[]>([]);
@@ -29,6 +31,16 @@ export function useDocuments(): UseDocuments {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // The backend indexes documents in the background; follow it until nothing is pending.
+  const indexing = documents.some((d) => d.status === "processing");
+  useEffect(() => {
+    if (!indexing) {
+      return;
+    }
+    const timer = setInterval(() => void refresh(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [indexing, refresh]);
 
   const upload = useCallback(async (files: File[], settings: UploadSettings) => {
     for (const file of files) {

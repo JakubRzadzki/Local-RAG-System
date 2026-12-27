@@ -22,6 +22,8 @@ from local_rag_system.schemas.chat import (
     SourcesEvent,
     TokenEvent,
 )
+from local_rag_system.services.citations import invalid_citations
+from local_rag_system.services.context_budget import fit_to_context
 from local_rag_system.services.conversation_service import make_title
 from local_rag_system.services.embedding_service import EmbeddingService
 from local_rag_system.services.prompt_builder import build_messages
@@ -74,9 +76,13 @@ class RagService:
         ollama: OllamaRepository,
         embeddings: EmbeddingService,
         web_search: WebSearchRepository,
+        prompt_budget: int,
         min_score: float = 0.0,
     ) -> None:
+        self._prompt_budget = prompt_budget
         self._min_score = min_score
+        # asyncio keeps only weak references to tasks; this keeps running saves alive.
+        self._saves: set[asyncio.Task[None]] = set()
         self._rewriter = QueryRewriter(ollama)
         self._web_search = web_search
         self._chunks = chunks
@@ -115,7 +121,12 @@ class RagService:
             found = await self._chunks.search(
                 query_vector, request.options.top_k, request.options.document_ids
             )
-            retrieved = [chunk for chunk in found if chunk.score >= self._min_score]
+            relevant = [chunk for chunk in found if chunk.score >= self._min_score]
+            web_found, web_failed = await self._search_web(request, search_query)
+            context = fit_to_context(request.messages, relevant, web_found, self._prompt_budget)
+            retrieved, web_results = context.chunks, context.web_results
+            if context.dropped_messages:
+                logger.info("Left out the %d oldest messages", context.dropped_messages)
             sources = [
                 SourceOut(
                     index=number,
@@ -128,7 +139,6 @@ class RagService:
                 )
                 for number, chunk in enumerate(retrieved, start=1)
             ]
-            web_results, web_failed = await self._search_web(request, search_query)
             sources.extend(
                 SourceOut(
                     index=len(retrieved) + number,
@@ -139,15 +149,15 @@ class RagService:
                 )
                 for number, result in enumerate(web_results or [], start=1)
             )
-            yield SourcesEvent(sources=sources)
+            yield SourcesEvent(sources=sources, dropped_messages=context.dropped_messages)
 
-            messages = build_messages(request.messages, retrieved, web_results, web_failed)
+            messages = build_messages(context.history, retrieved, web_results, web_failed)
             async for token in self._ollama.stream_chat(
                 request.model, messages, request.options.temperature, think
             ):
                 answer.append(token)
                 yield TokenEvent(content=token)
-            yield DoneEvent()
+            yield DoneEvent(invalid_citations=invalid_citations("".join(answer), len(sources)))
         except RagError as exc:
             yield ErrorEvent(message=_describe(exc))
         except Exception:
@@ -155,7 +165,14 @@ class RagService:
             yield ErrorEvent(message="Unexpected error while generating the answer.")
         finally:
             if conversation_id is not None and answer:
-                await asyncio.shield(self._save_answer(conversation_id, "".join(answer), sources))
+                # When the client disconnects, the server cancels this coroutine again at every
+                # await. Without the shield the insert below would be cancelled half-way.
+                save = asyncio.create_task(
+                    self._save_answer(conversation_id, "".join(answer), sources)
+                )
+                self._saves.add(save)
+                save.add_done_callback(self._saves.discard)
+                await asyncio.shield(save)
 
     async def _search_web(
         self, request: ChatRequest, query: str

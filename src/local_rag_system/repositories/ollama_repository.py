@@ -1,22 +1,53 @@
 """Thin wrapper around the official async ``ollama`` client."""
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+import logging
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 
 import httpx
-from ollama import AsyncClient, ResponseError
+from ollama import AsyncClient, ChatResponse, ResponseError
 
-from local_rag_system.exceptions import ModelNotFoundError, OllamaUnavailableError
+from local_rag_system.exceptions import (
+    ModelNotFoundError,
+    OllamaResponseError,
+    OllamaTimeoutError,
+    OllamaUnavailableError,
+)
 from local_rag_system.repositories.records import OllamaModelRecord
+
+logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _domain_errors(model: str = "") -> Iterator[None]:
+    """Translate client and network errors into domain exceptions."""
+    try:
+        yield
+    except ResponseError as exc:
+        if exc.status_code == 404 and model:
+            raise ModelNotFoundError(
+                f"Model '{model}' is not installed. Run: ollama pull {model}"
+            ) from exc
+        raise OllamaResponseError(exc.error) from exc
+    except httpx.TimeoutException as exc:
+        raise OllamaTimeoutError(
+            "Ollama did not respond in time. Check that it is not stuck, or raise "
+            "RAG_OLLAMA_TIMEOUT_SECONDS if the model needs longer to load."
+        ) from exc
+    except (httpx.HTTPError, ConnectionError) as exc:
+        raise OllamaUnavailableError(str(exc) or "Cannot reach Ollama.") from exc
 
 
 class OllamaRepository:
     """All communication with the local Ollama server lives here."""
 
-    def __init__(self, client: AsyncClient) -> None:
+    def __init__(self, client: AsyncClient, num_ctx: int) -> None:
         self._client = client
+        # Used for every chat call: Ollama reloads a model when its context size changes.
+        self._num_ctx = num_ctx
 
     async def list_models(self) -> list[OllamaModelRecord]:
-        try:
+        with _domain_errors():
             listing = await self._client.list()
             records: list[OllamaModelRecord] = []
             for model in listing.models:
@@ -34,32 +65,18 @@ class OllamaRepository:
                     )
                 )
             return records
-        except (httpx.HTTPError, ConnectionError) as exc:
-            raise OllamaUnavailableError(str(exc)) from exc
 
     async def capabilities(self, model: str) -> tuple[str, ...]:
-        try:
+        with _domain_errors(model):
             return await self._capabilities(model)
-        except ResponseError as exc:
-            if exc.status_code == 404:
-                raise ModelNotFoundError(model) from exc
-            raise
-        except (httpx.HTTPError, ConnectionError) as exc:
-            raise OllamaUnavailableError(str(exc)) from exc
 
     async def _capabilities(self, model: str) -> tuple[str, ...]:
         info = await self._client.show(model)
         return tuple(info.capabilities or ())
 
     async def embed(self, model: str, texts: Sequence[str]) -> list[list[float]]:
-        try:
+        with _domain_errors(model):
             response = await self._client.embed(model=model, input=list(texts))
-        except ResponseError as exc:
-            if exc.status_code == 404:
-                raise ModelNotFoundError(model) from exc
-            raise
-        except (httpx.HTTPError, ConnectionError) as exc:
-            raise OllamaUnavailableError(str(exc)) from exc
         return [list(vector) for vector in response.embeddings]
 
     async def stream_chat(
@@ -70,23 +87,19 @@ class OllamaRepository:
         think: bool | None,
     ) -> AsyncIterator[str]:
         """Yield the assistant's answer token by token."""
-        try:
+        with _domain_errors(model):
             stream = await self._client.chat(
                 model=model,
                 messages=list(messages),
                 stream=True,
                 think=think,
-                options={"temperature": temperature},
+                options={"temperature": temperature, "num_ctx": self._num_ctx},
             )
             async for part in stream:
                 if part.message.content:
                     yield part.message.content
-        except ResponseError as exc:
-            if exc.status_code == 404:
-                raise ModelNotFoundError(model) from exc
-            raise
-        except (httpx.HTTPError, ConnectionError) as exc:
-            raise OllamaUnavailableError(str(exc)) from exc
+                if part.done:
+                    self._log_usage(model, part)
 
     async def chat_once(
         self,
@@ -96,17 +109,29 @@ class OllamaRepository:
         max_tokens: int,
     ) -> str:
         """Run a short, deterministic, non-streaming completion."""
-        try:
+        with _domain_errors(model):
             response = await self._client.chat(
                 model=model,
                 messages=list(messages),
                 think=think,
-                options={"temperature": 0.0, "num_predict": max_tokens},
+                options={
+                    "temperature": 0.0,
+                    "num_predict": max_tokens,
+                    "num_ctx": self._num_ctx,
+                },
             )
-        except ResponseError as exc:
-            if exc.status_code == 404:
-                raise ModelNotFoundError(model) from exc
-            raise
-        except (httpx.HTTPError, ConnectionError) as exc:
-            raise OllamaUnavailableError(str(exc)) from exc
         return response.message.content or ""
+
+    def _log_usage(self, model: str, part: ChatResponse) -> None:
+        """Log real token counts, so an overflowing context is visible instead of silent."""
+        prompt, answer = part.prompt_eval_count or 0, part.eval_count or 0
+        full = prompt + answer >= self._num_ctx
+        logger.log(
+            logging.WARNING if full else logging.INFO,
+            "%s: prompt %d + answer %d tokens of num_ctx %d%s",
+            model,
+            prompt,
+            answer,
+            self._num_ctx,
+            " - context is full, raise RAG_NUM_CTX" if full else "",
+        )

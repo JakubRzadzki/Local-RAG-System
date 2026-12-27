@@ -1,0 +1,46 @@
+{"q": "How many vacation days does a NovaTech employee get?", "lang": "en", "file": "novatech-employee-handbook.txt", "evidence": "20 days, rising to 26"}
+{"q": "When is the annual bonus paid at NovaTech?", "lang": "en", "file": "novatech-employee-handbook.txt", "evidence": "paid in March"}
+{"q": "How much is NovaTech's training budget?", "lang": "en", "file": "novatech-employee-handbook.txt", "evidence": "1,000 EUR"}
+{"q": "Who do I tell if I lose my NovaTech laptop?", "lang": "en", "file": "novatech-employee-handbook.txt", "evidence": "it-help@novatech"}
+{"q": "Which planet has the strongest winds?", "lang": "en", "file": "solar-system-facts.txt", "evidence": "strongest winds"}
+{"q": "Which planet is the hottest?", "lang": "en", "file": "solar-system-facts.txt", "evidence": "hottest planet"}
+{"q": "What does top_k control?", "lang": "en", "file": "rag-explained.md", "evidence": "improve recall"}
+{"q": "When is fine-tuning better than RAG?", "lang": "en", "file": "rag-explained.md", "evidence": "Fine-tuning is better"}
+{"q": "Which command runs tests until the first failure?", "lang": "en", "file": "python-tooling-cheatsheet.pdf", "evidence": "first failure"}
+{"q": "How long is parental leave at Orion?", "lang": "en", "file": "orion-employee-handbook.md", "evidence": "18 weeks"}
+{"q": "What is the hotel limit in London?", "lang": "en", "file": "orion-employee-handbook.md", "evidence": "190 GBP"}
+{"q": "Is it safe to walk into the robot cell when the orange light is on?", "lang": "en", "file": "orion-employee-handbook.md", "evidence": "amber beacon"}
+{"q": "How much do engineers get for being on call?", "lang": "en", "file": "orion-employee-handbook.md", "evidence": "150 GBP"}
+{"q": "How long do we keep nightly backups?", "lang": "en", "file": "backup-and-incident-policy.md", "evidence": "35 days"}
+{"q": "How fast must a severity 1 page be acknowledged?", "lang": "en", "file": "backup-and-incident-policy.md", "evidence": "within 10 minutes"}
+{"q": "What should I do first when an API key leaks?", "lang": "en", "file": "backup-and-incident-policy.md", "evidence": "revoked first"}
+{"q": "Ile wynosi dodatek za pracę w nocy?", "lang": "pl", "file": "baltica-regulamin-pracy.md", "evidence": "20 procent stawki"}
+{"q": "Do kiedy trzeba złożyć wniosek o pracę zdalną?", "lang": "pl", "file": "baltica-regulamin-pracy.md", "evidence": "do czwartku"}
+{"q": "Jak często firma wymienia buty robocze?", "lang": "pl", "file": "baltica-regulamin-pracy.md", "evidence": "co 12 miesięcy"}
+{"q": "Od czego zależy premia kwartalna?", "lang": "pl", "file": "baltica-regulamin-pracy.md", "evidence": "terminowości dostaw"}
+{"q": "Ile kawy wsypać na podwójne espresso?", "lang": "pl", "file": "instrukcja-ekspresu-aroma-300.md", "evidence": "16 gramów"}
+{"q": "Co oznacza ciągłe czerwone światło w ekspresie?", "lang": "pl", "file": "instrukcja-ekspresu-aroma-300.md", "evidence": "przegrzanie"}
+{"q": "Czy mogę odkamienić ekspres octem?", "lang": "pl", "file": "instrukcja-ekspresu-aroma-300.md", "evidence": "stosować octu"}
+{"q": "Kiedy dostanę zwrot kaucji za mieszkanie?", "lang": "pl", "file": "umowa-najmu-mieszkania.txt", "evidence": "30 dni od opróżnienia"}
+{"q": "Czy mogę mieć psa w wynajmowanym mieszkaniu?", "lang": "pl", "file": "umowa-najmu-mieszkania.txt", "evidence": "zwierząt domowych"}
+{"q": "Kto płaci za naprawę ogrzewania?", "lang": "pl", "file": "umowa-najmu-mieszkania.txt", "evidence": "instalacji grzewczej"}
+{"q": "Kiedy sadzić pomidory do ziemi?", "lang": "pl", "file": "przewodnik-ogrodnika.md", "evidence": "po 15 maja"}
+{"q": "Jak pozbyć się mszyc?", "lang": "pl", "file": "przewodnik-ogrodnika.md", "evidence": "szarego mydła"}
+{"q": "Czego nie wolno wrzucać do kompostu?", "lang": "pl", "file": "przewodnik-ogrodnika.md", "evidence": "nie wrzucaj mięsa"}
+{"q": "Ile dni urlopu ma pracownik NovaTech?", "lang": "pl-en", "file": "novatech-employee-handbook.txt", "evidence": "20 days, rising to 26"}
+{"q": "Kiedy NovaTech wypłaca premię roczną?", "lang": "pl-en", "file": "novatech-employee-handbook.txt", "evidence": "paid in March"}
+{"q": "Na której planecie wieją najsilniejsze wiatry?", "lang": "pl-en", "file": "solar-system-facts.txt", "evidence": "strongest winds"}
+{"q": "Jakie polecenie uruchamia testy do pierwszego błędu?", "lang": "pl-en", "file": "python-tooling-cheatsheet.pdf", "evidence": "first failure"}
+{"q": "Za co odpowiada parametr top_k?", "lang": "pl-en", "file": "rag-explained.md", "evidence": "improve recall"}
+{"q": "Jak długo przechowujemy nocne kopie zapasowe?", "lang": "pl-en", "file": "backup-and-incident-policy.md", "evidence": "35 days"}
+{"q": "Ile trwa urlop rodzicielski w Orion Robotics?", "lang": "pl-en", "file": "orion-employee-handbook.md", "evidence": "18 weeks"}
+{"q": "What is photosynthesis?", "lang": "en", "file": null}
+{"q": "How do I bake sourdough bread?", "lang": "en", "file": null}
+{"q": "Who won the 2018 World Cup?", "lang": "en", "file": null}
+{"q": "hello how are you", "lang": "en", "file": null}
+{"q": "Write a haiku about the sea", "lang": "en", "file": null}
+{"q": "Czym jest fotosynteza?", "lang": "pl", "file": null}
+{"q": "Kto wygrał mundial w 2018 roku?", "lang": "pl", "file": null}
+{"q": "Cześć, co słychać?", "lang": "pl", "file": null}
+{"q": "Jaka jest stolica Australii?", "lang": "pl", "file": null}
+{"q": "Opowiedz mi dowcip o informatyku", "lang": "pl", "file": null}
