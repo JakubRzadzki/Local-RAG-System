@@ -23,7 +23,7 @@ class EmbeddingProfile:
 # scales differ between models, so a threshold is only valid for the model it was measured on.
 EMBEDDING_PROFILES: dict[str, EmbeddingProfile] = {
     "embeddinggemma": EmbeddingProfile(
-        768, "title: none | text: ", "task: search result | query: ", 0.25
+        768, "title: none | text: ", query_prefix="task: search result | query: ", min_score=0.25
     ),
     "nomic-embed-text": EmbeddingProfile(768, "search_document: ", "search_query: ", 0.6),
 }
