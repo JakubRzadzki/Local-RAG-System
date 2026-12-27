@@ -15,7 +15,7 @@ Upload TXT / Markdown / PDF files, pick any model installed in [Ollama](https://
 ![CI](https://github.com/JakubRzadzki/Local-RAG-System/actions/workflows/ci.yml/badge.svg)
 ![Typing](https://img.shields.io/badge/typing-mypy%20strict-blue)
 
-[Overview](#overview) · [Tech stack](#tech-stack) · [Architecture](#architecture) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Tested on](#tested-on) · [API](#api) · [Development](#development)
+[Overview](#overview) · [Tech stack](#tech-stack) · [Architecture](#architecture) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Evals](#evaluating-retrieval) · [Tested on](#tested-on) · [API](#api) · [Development](#development)
 
 </div>
 
@@ -25,7 +25,7 @@ Upload TXT / Markdown / PDF files, pick any model installed in [Ollama](https://
 
 A full-stack, ChatGPT-style application for asking questions about your own files. Everything runs on your machine: the embeddings, the vector search and the language model. The RAG (Retrieval-Augmented Generation) pipeline is written from scratch. **There is no LangChain and no LlamaIndex**, only Python, the official `ollama` client and PostgreSQL with `pgvector`.
 
-Every answer shows which document, chunk, PDF page and similarity score each cited excerpt came from, so you can verify where a claim originates.
+Every answer lists the excerpts the model was given, with document, chunk, PDF page and similarity score, so you can check a claim against its source yourself.
 
 ### Features
 
@@ -35,6 +35,8 @@ Every answer shows which document, chunk, PDF page and similarity score each cit
 | **Models** | Picker populated from your locally installed Ollama models (embedding-only models are filtered out) |
 | **Tuning** | Per request: `temperature`, `top_k`. Per upload: `chunk_size`, `chunk_overlap` |
 | **Sources** | Under every answer: filename, chunk index, PDF page, cosine similarity, chunk text |
+| **Citation check** | A warning appears when an answer cites a number that has no source |
+| **Background indexing** | Uploads return at once; progress is shown per document and survives a restart |
 | **Web search** | Optional **Web** toggle: the question is also searched on DuckDuckGo and the results are cited like document excerpts (off by default) |
 | **Scoping** | Restrict a conversation to selected documents |
 | **History** | Conversations are stored in PostgreSQL. Reopen, rename or delete them in the *Chats* tab. A partial answer is kept if you press stop |
@@ -50,15 +52,15 @@ Every answer shows which document, chunk, PDF page and similarity score each cit
 | Frontend | React 18, TypeScript (strict, no `any`), Vite, `react-markdown` | Typed, fast dev loop, small bundle (~88 kB gzipped) |
 | Backend | Python 3.13, FastAPI, Pydantic v2, pydantic-settings | Async endpoints, request/response validation, typed settings |
 | LLM runtime | [Ollama](https://ollama.com) via the official `ollama` async client | Local models, embeddings and chat through one API |
-| Embeddings | `nomic-embed-text` (768 dimensions) with task prefixes | Small, fast, good retrieval quality |
+| Embeddings | `embeddinggemma` (768 dimensions) with task prefixes | Multilingual; chosen by [measurement](#evaluating-retrieval) |
 | Vector store | PostgreSQL 17 + `pgvector`, HNSW index, cosine distance | One database for vectors, documents and chat history |
 | DB driver | `psycopg` 3 with async connection pool | Native async, `pgvector` type support |
 | PDF parsing | `pypdf` | Pure Python, page-level extraction |
 | Web search | `ddgs` (DuckDuckGo) | No API key needed |
 | Serving | nginx (static files + streaming-safe `/api` proxy), Docker Compose | Production-like local setup |
-| Quality | `ruff` (PEP 8 + lint rules), `mypy --strict`, `pytest` (107 tests incl. pgvector integration), `tsc --strict` | Typed and tested end to end |
+| Quality | `ruff` (PEP 8 + lint rules), `mypy --strict`, `pytest` (144 tests incl. pgvector integration), retrieval evals, `tsc --strict` | Typed and tested end to end |
 
-The codebase is about 4,000 lines of Python and TypeScript.
+The codebase is about 5,000 lines of Python and TypeScript.
 
 ## Architecture
 
@@ -112,6 +114,10 @@ erDiagram
         int chunk_count
         int chunk_size
         int chunk_overlap
+        text embedding_model
+        text status "processing, ready, failed"
+        int embedded_count
+        text error
         timestamptz created_at
     }
     CHUNKS {
@@ -120,7 +126,7 @@ erDiagram
         int chunk_index
         int page
         text content
-        vector768 embedding "HNSW cosine index"
+        vector768 embedding "HNSW cosine index, null until embedded"
     }
     CONVERSATIONS {
         int id PK
@@ -167,12 +173,14 @@ src/local_rag_system/
 ├── database.py          async pool + schema
 ├── dependencies.py      dependency injection wiring
 ├── exceptions.py        domain errors -> HTTP status in main.py
-├── main.py              app factory, CORS, error mapping
+├── main.py              app factory, CORS, error mapping, background worker
+├── middleware.py        refuses writes from foreign origins
 ├── event_loop.py        SelectorEventLoop factory (psycopg async on Windows)
 ├── routers/             health, models, documents, conversations, chat
 ├── schemas/             Pydantic request/response DTOs and the chat event protocol
-├── services/            chunking, text extraction, embedding, ingestion, conversations,
-│                        prompt builder, app guide, RAG pipeline
+├── services/            chunking, text extraction, embedding, ingestion, background indexing,
+│                        conversations, prompt builder, context budget, citations, app guide,
+│                        RAG pipeline
 └── repositories/        document, chunk, conversation, ollama, web search
 
 frontend/src/
@@ -183,7 +191,8 @@ frontend/src/
                          PreviewModal
 
 sample_docs/             ready-to-use test documents (English; TXT, MD, PDF)
-tests/                   pytest suite (107 tests); tests/integration needs Postgres
+evals/                   retrieval evaluation: corpus, labelled questions, runner
+tests/                   pytest suite (144 tests); tests/integration needs Postgres
 Dockerfile, docker-compose.yml, frontend/Dockerfile, frontend/nginx.conf
 ```
 
@@ -197,12 +206,15 @@ Dockerfile, docker-compose.yml, frontend/Dockerfile, frontend/nginx.conf
 flowchart LR
     A[Upload file] --> B["Extract text<br/>TXT / MD / PDF per page"]
     B --> C["Chunk<br/>paragraph-aware<br/>size + overlap"]
-    C --> D["Embed in batches<br/>nomic-embed-text"]
+    C --> S[("Store text<br/>status: processing")]
+    S -. background .-> D["Embed in batches<br/>embeddinggemma"]
     D --> E[("pgvector<br/>HNSW index")]
 ```
 
 - **Chunking** keeps paragraphs together where possible and carries an overlap (trimmed to a word boundary) into the next chunk. Paragraphs longer than the chunk size are split by characters. PDFs are chunked page by page, so every chunk knows its page number.
-- **Embedding** uses the `search_document:` prefix that `nomic-embed-text` was trained with. Embeddings are computed *before* anything is written, so a failed upload leaves nothing behind.
+- **Embedding** uses the task prefixes the model was trained with (`EMBEDDING_PROFILES` in `config.py`).
+- **Background worker.** The upload request only stores the text; a worker inside the backend computes the vectors batch by batch. The state is in the database, so it resumes after a restart. The document with the least work left goes first, so a huge file does not block small ones. If Ollama is down or the model is missing, the document stays queued, shows the reason and is retried.
+- **Changing the embedding model is safe.** Each document records the model of its vectors. At startup, documents from another model lose their old vectors and are re-indexed from the stored text; the column is resized if the dimension differs.
 
 ### 2. Answering (on question)
 
@@ -255,6 +267,7 @@ Design details worth knowing:
 
 - Failures after streaming has started are reported in-band as an `error` event, because the HTTP status is already sent.
 - If you press stop, the partial answer is still saved (the save is shielded from cancellation).
+- `sources` reports how many old messages did not fit in the context window, and `done` lists cited numbers that have no source.
 - `ping` events keep the connection alive while a large model is being loaded into memory. Without them, proxies and browsers may treat the silent connection as dead and show a *network error*.
 - On Windows, psycopg's async mode cannot use the default `ProactorEventLoop`, so the app runs on a `SelectorEventLoop` (`event_loop.py`).
 
@@ -267,12 +280,16 @@ The **Web** toggle is off by default. When it is on, **only the text of your que
 
 ### 5. Retrieval quality, reliability and security notes
 
-- **Similarity threshold.** Chunks below the threshold are not given to the model. With `nomic-embed-text` on the sample documents, relevant questions had a best match of 0.74-0.84 and unrelated ones (*"What is photosynthesis?"*, *"hello how are you"*) at most 0.57, so the built-in value for that model is 0.6. Similarity scales differ between embedding models, so the built-in value only applies to models it was measured for; for any other model **no threshold is applied** (and a warning is logged at startup) until you set `RAG_MIN_SCORE` yourself.
-- **Follow-up questions.** A short message after earlier turns (under 12 words, e.g. *"and which one is the largest?"*) is first rewritten by the chosen model into a standalone query using the recent conversation. The rewritten query is used for vector search and web search, while the prompt and the saved history keep your original wording. If the rewrite fails, the original text is used. On the sample documents, the raw follow-up matched one chunk with similarity 0.67, and the rewritten query matched two with 0.79 and 0.70. The cost is one extra short model call for follow-ups only.
+- **Similarity threshold.** Chunks below the threshold are not given to the model. It is 0.25 for `embeddinggemma` and 0.6 for `nomic-embed-text`. Scales differ between models, so for a model without a measured value **no threshold is applied** (and a warning is logged) until you set `RAG_MIN_SCORE`.
+- **Context window.** The app requests `RAG_NUM_CTX` tokens explicitly and fits the prompt itself: the question and the best excerpts first, then as many recent messages as fit. Otherwise Ollama cuts the oldest messages silently. The size is estimated from the text length on the safe side; the real token counts are logged after every answer.
+- **Timeouts.** If Ollama stays silent for `RAG_OLLAMA_TIMEOUT_SECONDS`, the user gets an error instead of endless pings.
+- **Citations.** The app checks that a cited number *exists*. It does not check that the source supports the sentence; open the source for that.
+- **Follow-up questions.** A short message after earlier turns (under 12 words, e.g. *"and which one is the largest?"*) is first rewritten by the chosen model into a standalone query using the recent conversation. The rewritten query is used for vector search and web search, while the prompt and the saved history keep your original wording. If the rewrite fails, the original text is used. The cost is one extra short model call for follow-ups only.
 - **Filtered search is exact.** When a conversation is limited to selected documents, those documents' chunks are selected first and ranked exactly. A plain HNSW query applies the `WHERE` only after it has produced its candidates, and an integration test showed that this can return **zero** results for a small document next to a large one.
 - **Chunking.** Handles Windows (`\r\n`) and single-newline text (typical for PDFs), cuts on word boundaries and never exceeds `chunk_size`.
-- **Atomic, idempotent ingestion.** A document and its chunks are written in one transaction, and the SHA-256 of the extracted text is unique, so uploading the same document twice returns `409` instead of duplicating chunks, even if the line endings differ. PDFs that need a password to open, and damaged PDFs, return `422`; PDFs that only restrict printing or copying (owner password) are read normally. The size limit is enforced without loading the whole file.
+- **Atomic, idempotent uploads.** A document and the text of its chunks are written in one transaction, and the SHA-256 of the extracted text is unique, so uploading the same document twice returns `409` instead of duplicating chunks, even if the line endings differ. PDFs that need a password to open, and damaged PDFs, return `422`; PDFs that only restrict printing or copying (owner password) are read normally. The size limit is enforced without loading the whole file.
 - **Prompt-injection hygiene.** Document excerpts and web results are untrusted. They are placed in tagged `<documents>` / `<web_results>` blocks in the user message, never in the `system` prompt, closing tags inside them are neutralised, and the system prompt tells the model not to follow instructions found there. This reduces the risk but cannot eliminate it.
+- **Foreign websites.** CORS stops other sites from reading responses, not from sending requests, so requests that change data are refused with `403` when their `Origin` is not in `RAG_CORS_ORIGINS`.
 - **Network exposure.** The app has no authentication, so Docker publishes the web UI and the database only on `127.0.0.1`. Change the port mappings in `docker-compose.yml` only if you add authentication. The backend container runs as an unprivileged user and has a healthcheck; the frontend container starts only after it is healthy.
 
 ## Quick start
@@ -283,7 +300,7 @@ The **Web** toggle is off by default. When it is on, **only the text of your que
 - Docker (for the one-command setup), or Python 3.13 + [uv](https://docs.astral.sh/uv/) + Node.js 20+ for local development
 
 ```bash
-ollama pull nomic-embed-text   # required: embeddings (768 dimensions)
+ollama pull embeddinggemma     # required: embeddings (768 dimensions)
 ollama pull gemma3:4b          # any chat model works; this is just an example
 ```
 
@@ -332,27 +349,47 @@ Drag the files from `sample_docs/` into the *Documents* tab, then ask:
 - Switch **Web** on and ask about something recent.
 
 > [!IMPORTANT]
-> If you change the embedding model, set `RAG_EMBEDDING_MODEL` and `RAG_EMBEDDING_DIM` and recreate the `chunks` table. The vector size is fixed per column.
+> To change the embedding model, set `RAG_EMBEDDING_MODEL` and restart; documents are re-indexed automatically. Models without a profile in `config.py` also need `RAG_EMBEDDING_DIM`, and usually their own prefixes and `RAG_MIN_SCORE`.
 
 ### Configuration
 
-Environment variables (or a `.env` file), all optional:
+Environment variables or a `.env` file, also read by Docker Compose (which sets the database URL and the Ollama host itself). All optional:
 
 | Variable | Default |
 |---|---|
 | `RAG_DATABASE_URL` | `postgresql://postgres:postgres@127.0.0.1:5432/rag` |
 | `RAG_OLLAMA_HOST` | `http://localhost:11434` |
-| `RAG_EMBEDDING_MODEL` | `nomic-embed-text` |
-| `RAG_EMBEDDING_DIM` | `768` |
-| `RAG_MIN_SCORE` | unset: `0.6` for `nomic-embed-text`, no threshold for other models. Minimum cosine similarity for a chunk to be used |
+| `RAG_OLLAMA_TIMEOUT_SECONDS` | `300`. Longest silence accepted; must exceed the cold start of your largest model |
+| `RAG_NUM_CTX` | `8192`. Context window; more needs more VRAM |
+| `RAG_ANSWER_RESERVE_TOKENS` | `1024`. Part of the window kept free for the answer |
+| `RAG_EMBEDDING_MODEL` | `embeddinggemma` |
+| `RAG_EMBEDDING_DIM` | unset: from the model's profile |
+| `RAG_EMBEDDING_DOCUMENT_PREFIX`, `RAG_EMBEDDING_QUERY_PREFIX` | unset: from the model's profile |
+| `RAG_MIN_SCORE` | unset: from the model's profile, no threshold for other models |
 | `RAG_DEFAULT_CHUNK_SIZE` | `800` |
 | `RAG_DEFAULT_CHUNK_OVERLAP` | `100` |
 | `RAG_MAX_UPLOAD_BYTES` | `20971520` (20 MB) |
-| `RAG_CORS_ORIGINS` | `["http://localhost:5173","http://127.0.0.1:5173"]` |
+| `RAG_CORS_ORIGINS` | `localhost` and `127.0.0.1` on ports 5173, 8080 and 8000. JSON list; extend it if you serve the UI elsewhere |
+
+## Evaluating retrieval
+
+`evals/` holds 46 labelled questions over the sample documents and a small synthetic corpus (34 chunks, English and Polish). A question counts as answered when the passage containing the answer is in the top 4 and passes the threshold.
+
+| Model | English | Polish | Polish question, English document | All | Off-topic questions that got a chunk |
+|---|---|---|---|---|---|
+| `nomic-embed-text` (threshold 0.6) | 81% | 85% | 0% | 67% | 5 of 10 |
+| `embeddinggemma` (threshold 0.25) | 100% | 100% | 100% | 100% | 3 of 10 |
+
+```bash
+uv run python -m evals.run --verbose                  # the configured model
+uv run python -m evals.run --model nomic-embed-text   # compare another one
+```
+
+Read the numbers with care: the corpus is small, the threshold was chosen on the same questions, and only retrieval is measured, not the generated answers. Add questions from your own documents to `evals/questions.jsonl` before trusting it for them.
 
 ## Tested on
 
-All numbers below were measured on the development machine during this project. They are indicative of this hardware and these models, not a formal benchmark.
+All numbers below were measured on the development machine during this project. They are indicative of this hardware and these models, not a formal benchmark. The timings were taken with `nomic-embed-text` as the embedding model and before background indexing was added.
 
 | | |
 |---|---|
@@ -390,13 +427,15 @@ Not tested: Linux and macOS, other GPUs, CPU-only inference, large corpora (thou
 - A complete RAG pipeline without any RAG framework: extraction, chunking, embedding, HNSW vector search, prompt construction and streamed generation.
 - Strict layering (routers -> services -> repositories) that makes the logic testable without a database or an LLM.
 - A usable chat product around it: model switching, parameter tuning, saved history, document preview, source inspection and optional web search.
-- Verified citations: the answer to *"How many vacation days does a NovaTech employee get?"* cites the exact handbook chunk, which you can open from the answer.
-- Full typing (`mypy --strict`, TypeScript `strict` with no `any`), PEP 8 enforced by `ruff`, and 107 automated tests, including integration tests against a real pgvector database.
+- Traceable citations: every cited excerpt can be opened in its document, and citations without a source are flagged.
+- Full typing (`mypy --strict`, TypeScript `strict` with no `any`), PEP 8 enforced by `ruff`, and 144 automated tests, including integration tests against a real pgvector database.
 - A reproducible one-command deployment with Docker Compose, with nginx configured so the token stream is not buffered.
 
 ### Known limitations
 
 - Single-user: there is no authentication.
+- Retrieval is evaluated on a small synthetic corpus only, and answer quality is not measured.
+- Very large files are searchable only gradually while they are being indexed; a 20 MB text file has about 30,000 chunks.
 - Scanned PDFs are not supported (there is no OCR); they are rejected with a clear error.
 - Follow-up rewriting depends on the chat model and only applies to short messages; a long follow-up that still relies on earlier turns is searched as written.
 - Web results are snippets, not full pages (see above).
@@ -411,7 +450,7 @@ Interactive docs: `http://127.0.0.1:8000/docs` (local development).
 | `GET` | `/api/health` | Liveness probe |
 | `GET` | `/api/models` | Installed Ollama models with `capabilities` and `supports_chat`. Also reports whether the embedding model is installed |
 | `GET` | `/api/documents` | List indexed documents |
-| `POST` | `/api/documents` | Multipart upload: `file` (TXT/MD/PDF), optional `chunk_size` (100-4000), `chunk_overlap` (0-1000). Returns `201` |
+| `POST` | `/api/documents` | Multipart upload: `file` (TXT/MD/PDF), optional `chunk_size` (100-4000), `chunk_overlap` (0-1000). Returns `201` with `status: "processing"`; poll the list for progress |
 | `GET` | `/api/documents/{id}/preview` | Document metadata plus all its chunks (`chunk_index`, `page`, `content`) in reading order |
 | `DELETE` | `/api/documents/{id}` | Delete a document and its chunks (`204`, or `404`) |
 | `GET` | `/api/conversations` | Saved conversations, most recently active first |
@@ -428,7 +467,9 @@ Interactive docs: `http://127.0.0.1:8000/docs` (local development).
 | `413` | File too large |
 | `415` | Unsupported file type |
 | `422` | No extractable text, damaged or password-protected PDF, or invalid chunking parameters |
-| `503` | Ollama is not reachable |
+| `403` | Request sent by a website that is not in `RAG_CORS_ORIGINS` |
+
+Uploading works while Ollama is down: the document waits, and its `error` field says why.
 
 ### `POST /api/chat`
 
@@ -447,11 +488,11 @@ The response is `application/x-ndjson`, one JSON event per line:
 
 ```jsonl
 {"type":"conversation","id":1,"title":"What is top_k?"}
-{"type":"sources","sources":[{"index":1,"kind":"document","document_id":3,"filename":"rag-explained.md","chunk_index":2,"page":null,"url":null,"score":0.83,"content":"..."}]}
+{"type":"sources","sources":[{"index":1,"kind":"document","document_id":3,"filename":"rag-explained.md","chunk_index":2,"page":null,"url":null,"score":0.83,"content":"..."}],"dropped_messages":0}
 {"type":"ping"}
 {"type":"token","content":"top"}
 {"type":"token","content":"_k"}
-{"type":"done"}
+{"type":"done","invalid_citations":[]}
 ```
 
 - The first event announces the conversation (new when `conversation_id` is `null`).
@@ -464,8 +505,8 @@ The response is `application/x-ndjson`, one JSON event per line:
 
 ```bash
 uv run ruff check . && uv run ruff format --check .   # PEP 8 / lint
-uv run mypy src scripts                                    # strict typing
-uv run pytest                                         # 107 tests; the pgvector ones are skipped without Postgres
+uv run mypy src scripts evals                              # strict typing
+uv run pytest                                         # 144 tests; the pgvector ones are skipped without Postgres
 cd frontend && npm run typecheck && npm run build     # TypeScript strict
 ```
 

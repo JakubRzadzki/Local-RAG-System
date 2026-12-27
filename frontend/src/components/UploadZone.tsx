@@ -50,7 +50,7 @@ export function UploadZone({ uploading, settings, onSettings, onUpload }: Props)
       </div>
       {uploading.map((name) => (
         <div key={name} className="uploading">
-          <span className="spinner" /> Indexing {name}…
+          <span className="spinner" /> Uploading {name}…
         </div>
       ))}
       <details className="chunk-settings">

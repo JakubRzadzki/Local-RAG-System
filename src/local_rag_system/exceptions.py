@@ -47,3 +47,19 @@ class ModelNotFoundError(RagError):
 
 class OllamaUnavailableError(RagError):
     """The Ollama server cannot be reached."""
+
+
+class OllamaTimeoutError(RagError):
+    """Ollama accepted the request but stayed silent for too long."""
+
+
+class OllamaResponseError(RagError):
+    """Ollama answered with an error (e.g. the model does not fit in memory)."""
+
+
+class EmbeddingDimensionError(RagError):
+    """The embedding model returns vectors of a different length than configured."""
+
+
+class QuestionTooLongError(RagError):
+    """The question alone does not fit in the model's context window."""

@@ -1,6 +1,8 @@
-"""Document ingestion: extract, chunk, embed and store."""
+"""Document ingestion: extract, chunk, store and queue for embedding."""
 
+import asyncio
 import hashlib
+from collections.abc import Callable
 
 from local_rag_system.exceptions import (
     DocumentNotFoundError,
@@ -11,8 +13,18 @@ from local_rag_system.repositories.chunk_repository import ChunkRepository
 from local_rag_system.repositories.document_repository import DocumentRepository
 from local_rag_system.repositories.records import ChunkPreview, DocumentRecord, NewChunk
 from local_rag_system.services.chunking_service import chunk_text
-from local_rag_system.services.embedding_service import EmbeddingService
-from local_rag_system.services.text_extraction_service import extract_sections
+from local_rag_system.services.text_extraction_service import Section, extract_sections
+
+
+def _split(sections: list[Section], size: int, overlap: int) -> list[NewChunk]:
+    pieces = (
+        (text, section.page)
+        for section in sections
+        for text in chunk_text(section.text, size, overlap)
+    )
+    return [
+        NewChunk(chunk_index=i, content=text, page=page) for i, (text, page) in enumerate(pieces)
+    ]
 
 
 class IngestionService:
@@ -22,13 +34,15 @@ class IngestionService:
         self,
         documents: DocumentRepository,
         chunks: ChunkRepository,
-        embeddings: EmbeddingService,
+        embedding_model: str,
         max_upload_bytes: int,
+        on_queued: Callable[[], None],
     ) -> None:
         self._documents = documents
         self._chunks = chunks
-        self._embeddings = embeddings
+        self._embedding_model = embedding_model
         self._max_upload_bytes = max_upload_bytes
+        self._on_queued = on_queued
 
     async def ingest(
         self,
@@ -38,6 +52,7 @@ class IngestionService:
         chunk_size: int,
         chunk_overlap: int,
     ) -> DocumentRecord:
+        """Store a file's chunks and return at once; vectors are computed in the background."""
         if len(data) > self._max_upload_bytes:
             raise FileTooLargeError(
                 f"File exceeds the {self._max_upload_bytes // (1024 * 1024)} MB limit."
@@ -56,27 +71,20 @@ class IngestionService:
                 "Delete that document first to index it again with different settings."
             )
 
-        pieces: list[tuple[str, int | None]] = [
-            (chunk, section.page)
-            for section in sections
-            for chunk in chunk_text(section.text, chunk_size, chunk_overlap)
-        ]
-
-        # Embed before touching the database so a failure leaves nothing behind.
-        vectors = await self._embeddings.embed_documents([text for text, _ in pieces])
-        new_chunks = [
-            NewChunk(chunk_index=i, content=text, page=page, embedding=vector)
-            for i, ((text, page), vector) in enumerate(zip(pieces, vectors, strict=True))
-        ]
-        return await self._documents.create_with_chunks(
+        # CPU-bound for large files, so keep it off the event loop.
+        new_chunks = await asyncio.to_thread(_split, sections, chunk_size, chunk_overlap)
+        document = await self._documents.create_with_chunks(
             filename,
             content_type,
             len(data),
             chunk_size,
             chunk_overlap,
             content_hash,
+            self._embedding_model,
             new_chunks,
         )
+        self._on_queued()
+        return document
 
     async def list_documents(self) -> list[DocumentRecord]:
         return await self._documents.list_all()

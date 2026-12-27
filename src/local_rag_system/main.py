@@ -1,9 +1,12 @@
 """Application factory and ASGI entry point."""
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import httpx
 import uvicorn
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,16 +20,26 @@ from local_rag_system.exceptions import (
     CorruptDocumentError,
     DocumentNotFoundError,
     DuplicateDocumentError,
+    EmbeddingDimensionError,
     EmptyDocumentError,
     FileTooLargeError,
     InvalidChunkingError,
     ModelNotFoundError,
+    OllamaResponseError,
+    OllamaTimeoutError,
     OllamaUnavailableError,
+    QuestionTooLongError,
     RagError,
     UnsupportedFileTypeError,
     WebSearchError,
 )
+from local_rag_system.middleware import OriginCheckMiddleware
+from local_rag_system.repositories.chunk_repository import ChunkRepository
+from local_rag_system.repositories.document_repository import DocumentRepository
+from local_rag_system.repositories.ollama_repository import OllamaRepository
 from local_rag_system.routers import chat, conversations, documents, health, models
+from local_rag_system.services.embedding_service import EmbeddingService
+from local_rag_system.services.indexing_service import IndexingService
 
 logging.basicConfig(level=logging.INFO)
 
@@ -41,6 +54,10 @@ _STATUS_BY_ERROR: dict[type[Exception], int] = {
     DuplicateDocumentError: status.HTTP_409_CONFLICT,
     InvalidChunkingError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     OllamaUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
+    OllamaTimeoutError: status.HTTP_504_GATEWAY_TIMEOUT,
+    OllamaResponseError: status.HTTP_502_BAD_GATEWAY,
+    EmbeddingDimensionError: status.HTTP_500_INTERNAL_SERVER_ERROR,
+    QuestionTooLongError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     WebSearchError: status.HTTP_502_BAD_GATEWAY,
 }
 
@@ -64,10 +81,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     await pool.open()
     await init_schema(pool, settings)
     app.state.pool = pool
-    app.state.ollama_client = AsyncClient(host=settings.ollama_host)
+    client = AsyncClient(
+        host=settings.ollama_host,
+        timeout=httpx.Timeout(settings.ollama_timeout_seconds, connect=5.0),
+    )
+    app.state.ollama_client = client
+    indexer = IndexingService(
+        DocumentRepository(pool),
+        ChunkRepository(pool),
+        EmbeddingService(OllamaRepository(client, settings.num_ctx), settings),
+        settings.embedding_batch_size,
+    )
+    app.state.indexer = indexer
+    worker = asyncio.create_task(indexer.run())
     try:
         yield
     finally:
+        worker.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await worker
         await pool.close()
 
 
@@ -80,6 +112,7 @@ def create_app() -> FastAPI:
         version="1.0.0",
         lifespan=lifespan,
     )
+    app.add_middleware(OriginCheckMiddleware, allowed_origins=settings.cors_origins)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

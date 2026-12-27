@@ -62,6 +62,9 @@ class ConversationEvent(BaseModel):
 class SourcesEvent(BaseModel):
     type: Literal["sources"] = "sources"
     sources: list[SourceOut]
+    dropped_messages: int = Field(
+        default=0, description="Oldest messages left out because the context window is full."
+    )
 
 
 class TokenEvent(BaseModel):
@@ -77,6 +80,9 @@ class PingEvent(BaseModel):
 
 class DoneEvent(BaseModel):
     type: Literal["done"] = "done"
+    invalid_citations: list[int] = Field(
+        default_factory=list, description="Numbers cited in the answer that have no source."
+    )
 
 
 class ErrorEvent(BaseModel):

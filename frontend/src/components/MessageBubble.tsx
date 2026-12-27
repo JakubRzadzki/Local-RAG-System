@@ -28,6 +28,19 @@ export function MessageBubble({ message, onOpenSource }: Props) {
                 {message.error ?? "Something went wrong."}
               </div>
             )}
+            {!!message.droppedMessages && (
+              <p className="notice">
+                This chat is longer than the model's context window: the oldest{" "}
+                {message.droppedMessages} message{message.droppedMessages === 1 ? " was" : "s were"}{" "}
+                left out.
+              </p>
+            )}
+            {!!message.invalidCitations?.length && (
+              <p className="notice">
+                The answer cites {message.invalidCitations.map((n) => `[${n}]`).join(", ")}, but no
+                such source exists. Check the answer against the sources below.
+              </p>
+            )}
             <SourceList sources={message.sources} onOpen={onOpenSource} />
           </>
         )}

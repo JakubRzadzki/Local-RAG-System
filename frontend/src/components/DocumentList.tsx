@@ -9,6 +9,26 @@ interface Props {
   onPreview: (id: number) => void;
 }
 
+function DocumentStatus({ doc }: { doc: RagDocument }) {
+  if (doc.status === "ready") {
+    return (
+      <small>
+        {doc.chunk_count} chunks · {formatBytes(doc.size_bytes)}
+      </small>
+    );
+  }
+  const failed = doc.status === "failed";
+  return (
+    <>
+      <small>
+        {failed ? "Indexing failed" : "Indexing"} · {doc.embedded_count}/{doc.chunk_count} chunks
+      </small>
+      {!failed && <progress value={doc.embedded_count} max={Math.max(doc.chunk_count, 1)} />}
+      {doc.error && <small className="doc-error">{doc.error}</small>}
+    </>
+  );
+}
+
 export function DocumentList({ documents, scope, onToggle, onDelete, onPreview }: Props) {
   if (documents.length === 0) {
     return <p className="muted empty-docs">No documents yet. Upload a file to start.</p>;
@@ -25,9 +45,7 @@ export function DocumentList({ documents, scope, onToggle, onDelete, onPreview }
             />
             <span className="doc-meta">
               <span className="doc-name">{doc.filename}</span>
-              <small>
-                {doc.chunk_count} chunks · {formatBytes(doc.size_bytes)}
-              </small>
+              <DocumentStatus doc={doc} />
             </span>
           </label>
           <button

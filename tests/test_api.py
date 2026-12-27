@@ -162,7 +162,7 @@ class FakeConversations:
     ) -> tuple[ConversationRecord, list[MessageRecord]]:
         if conversation_id != 1:
             raise ConversationNotFoundError("missing")
-        message = MessageRecord(1, 1, "assistant", "Hi", [], datetime.now(UTC))
+        message = MessageRecord(1, 1, "assistant", "Hi [3]", [], datetime.now(UTC))
         return _conversation(), [message]
 
     async def rename(self, conversation_id: int, title: str) -> ConversationRecord:
@@ -190,6 +190,7 @@ def test_conversation_list_and_detail(conv_client: TestClient) -> None:
     assert conv_client.get("/api/conversations").json()[0]["title"] == "Hello"
     detail = conv_client.get("/api/conversations/1").json()
     assert [m["role"] for m in detail["messages"]] == ["assistant"]
+    assert detail["messages"][0]["invalid_citations"] == [3]
 
 
 def test_conversation_rename_and_validation(conv_client: TestClient) -> None:

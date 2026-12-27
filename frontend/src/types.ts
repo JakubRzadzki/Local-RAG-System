@@ -25,6 +25,11 @@ export interface RagDocument {
   chunk_size: number;
   chunk_overlap: number;
   created_at: string;
+  status: "processing" | "ready" | "failed";
+  /** Chunks that can already be searched. */
+  embedded_count: number;
+  /** Why indexing failed or is waiting. */
+  error: string | null;
 }
 
 export interface Source {
@@ -61,10 +66,10 @@ export interface ChatRequest {
 
 export type ChatEvent =
   | { type: "conversation"; id: number; title: string }
-  | { type: "sources"; sources: Source[] }
+  | { type: "sources"; sources: Source[]; dropped_messages: number }
   | { type: "token"; content: string }
   | { type: "ping" }
-  | { type: "done" }
+  | { type: "done"; invalid_citations: number[] }
   | { type: "error"; message: string };
 
 export interface UploadSettings {
@@ -81,6 +86,10 @@ export interface UiMessage {
   sources: Source[];
   status: MessageStatus;
   error?: string;
+  /** Oldest messages the model did not see because its context window was full. */
+  droppedMessages?: number;
+  /** Numbers cited in the answer that have no source. */
+  invalidCitations?: number[];
 }
 
 export interface Conversation {
@@ -97,6 +106,7 @@ export interface StoredMessage {
   content: string;
   sources: Source[];
   created_at: string;
+  invalid_citations: number[];
 }
 
 export interface ConversationDetail extends Conversation {

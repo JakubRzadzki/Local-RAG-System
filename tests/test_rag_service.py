@@ -1,10 +1,17 @@
 """RagService with fake collaborators: score threshold and persistence."""
 
+import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 
 from local_rag_system.repositories.records import ConversationRecord, RetrievedChunk
-from local_rag_system.schemas.chat import ChatMessage, ChatRequest, SourcesEvent
+from local_rag_system.schemas.chat import (
+    ChatMessage,
+    ChatRequest,
+    DoneEvent,
+    ErrorEvent,
+    SourcesEvent,
+)
 from local_rag_system.services.rag_service import RagService
 
 
@@ -70,13 +77,16 @@ def _service(
     conversations: FakeConversations,
     min_score: float,
     embeddings: FakeEmbeddings | None = None,
+    ollama: FakeOllama | None = None,
+    budget: int = 100_000,
 ) -> RagService:
     return RagService(
         FakeChunks(),  # type: ignore[arg-type]
         conversations,  # type: ignore[arg-type]
-        FakeOllama(),  # type: ignore[arg-type]
+        ollama or FakeOllama(),  # type: ignore[arg-type]
         embeddings or FakeEmbeddings(),  # type: ignore[arg-type]
         None,  # type: ignore[arg-type]
+        budget,
         min_score,
     )
 
@@ -130,3 +140,90 @@ async def test_first_question_is_embedded_unchanged() -> None:
     _ = [e async for e in service.stream_answer(_request())]
 
     assert embeddings.queries == ["hello?"]
+
+
+class SlowConversations(FakeConversations):
+    """Saving takes a few event loop steps, like a real database round trip."""
+
+    async def add_message(
+        self, conversation_id: int, role: str, content: str, sources: object = ()
+    ) -> None:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await super().add_message(conversation_id, role, content, sources)
+
+
+class HangingOllama(FakeOllama):
+    async def stream_chat(
+        self,
+        model: str,
+        messages: Sequence[Mapping[str, str]],
+        temperature: float,
+        think: bool | None,
+    ) -> AsyncIterator[str]:
+        yield "partial"
+        await asyncio.sleep(60)
+
+
+async def test_partial_answer_survives_repeated_cancellation() -> None:
+    conversations = SlowConversations()
+    service = _service(conversations, 0.0, ollama=HangingOllama())
+    got_token = asyncio.Event()
+
+    async def consume() -> None:
+        async for event in service.stream_answer(_request()):
+            if event.type == "token":
+                got_token.set()
+
+    client = asyncio.create_task(consume())
+    await got_token.wait()
+    # The server (anyio) repeats the cancellation on every loop step until the task ends.
+    while not client.done():
+        client.cancel()
+        await asyncio.sleep(0)
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+    assert conversations.messages[-1] == ("assistant", "partial")
+
+
+async def test_long_history_is_trimmed_and_reported() -> None:
+    history = [
+        ChatMessage(role="user" if i % 2 == 0 else "assistant", content=f"{i} " + "x" * 3000)
+        for i in range(20)
+    ]
+    question = ChatMessage(role="user", content="And what is the final answer to all of this?")
+    request = ChatRequest(model="m", messages=[*history, question])
+
+    events = [
+        e async for e in _service(FakeConversations(), 0.0, budget=7000).stream_answer(request)
+    ]
+
+    sources = next(e for e in events if isinstance(e, SourcesEvent))
+    assert 0 < sources.dropped_messages < 20
+    assert isinstance(events[-1], DoneEvent)
+
+
+async def test_too_long_question_is_reported_as_an_error() -> None:
+    request = ChatRequest(model="m", messages=[ChatMessage(role="user", content="x" * 90_000)])
+    events = [
+        e async for e in _service(FakeConversations(), 0.0, budget=7000).stream_answer(request)
+    ]
+    assert isinstance(events[-1], ErrorEvent)
+    assert "too long" in events[-1].message
+
+
+async def test_citation_without_a_source_is_reported() -> None:
+    class Citing(FakeOllama):
+        async def stream_chat(
+            self,
+            model: str,
+            messages: Sequence[Mapping[str, str]],
+            temperature: float,
+            think: bool | None,
+        ) -> AsyncIterator[str]:
+            yield "Yes [1], and [7]."
+
+    service = _service(FakeConversations(), 0.0, ollama=Citing())
+    events = [e async for e in service.stream_answer(_request())]
+    assert events[-1] == DoneEvent(invalid_citations=[7])

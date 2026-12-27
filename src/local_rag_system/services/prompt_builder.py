@@ -35,8 +35,9 @@ SYSTEM_PROMPT = (
 )
 
 NO_CONTEXT_NOTE = (
-    "No document excerpts are available (no documents are indexed or none matched). "
-    "If the question depends on documents, tell the user to upload some."
+    "No document excerpts are available (no documents are indexed, none matched, or they are "
+    "still being indexed). If the question depends on documents, tell the user to upload some "
+    "or to check the Documents tab."
 )
 
 WEB_DISABLED_NOTE = (
